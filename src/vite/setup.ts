@@ -17,13 +17,21 @@ const DESKTOP_SCRIPTS: Record<string, string> = {
   'build:desktop': 'uni build -p desktop',
 }
 
+function escapeSingleQuoted(value: string): string {
+  return value
+    .replace(/\\/g, '\\\\')
+    .replace(/'/g, '\\\'')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n')
+}
+
 function configTemplate(appName: string): string {
   return `import { defineConfig } from '@uni-helper/desktop'
 
 export default defineConfig({
   desktop: {
     app: {
-      name: '${appName}',
+      name: '${escapeSingleQuoted(appName)}',
       // A 512x512 PNG works for window icons and all installer targets.
       // Omit it to use the built-in uni-helper icon.
       // icon: 'static/logo.png',
@@ -145,11 +153,11 @@ async function ensureManifestRouter(root: string, interactive: boolean): Promise
   logger.success('updated manifest.json (h5.router mode "hash", base "./")')
 }
 
-async function ensureUnhConfig(root: string, appName: string): Promise<void> {
+async function ensureUnhConfig(root: string, appName: string, hasConfigFile: boolean): Promise<void> {
   const configPath = join(root, 'unh.config.ts')
-  if (existsSync(configPath))
+  if (hasConfigFile || existsSync(configPath))
     return
-  await writeFile(configPath, configTemplate(appName))
+  await writeFileAtomic(configPath, configTemplate(appName))
   logger.success('created unh.config.ts')
 }
 
@@ -206,7 +214,7 @@ export async function ensureDesktopProject(
     await ensureManifestRouter(root, interactive)
     await ensureDesktopScripts(root, pkg)
     const probe = await resolveDesktopConfig(root)
-    await ensureUnhConfig(root, probe.resolved.appName)
+    await ensureUnhConfig(root, probe.resolved.appName, probe.hasConfigFile)
     await ensureDependencies(root, pkg, probe.resolved.pack.autoPack, probe.resolved.updater !== false, interactive)
   }
 

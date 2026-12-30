@@ -219,4 +219,27 @@ describe('ensureDesktopProject', () => {
     const entries = await readdir(root)
     expect(entries.filter(name => name.includes('uni-desktop-tmp'))).toEqual([])
   })
+
+  it('does not create unh.config.ts when another unh.config file already exists', async () => {
+    const root = await createProject(baseProject({
+      'src/manifest.json': JSON.stringify({ name: 'setup-app', h5: { router: { mode: 'hash', base: './' } } }),
+      'unh.config.json': JSON.stringify({ desktop: { app: { name: 'from-json' } } }),
+    }))
+
+    const result = await ensureDesktopProject(root, { interactive: false })
+
+    expect(existsSync(join(root, 'unh.config.ts'))).toBe(false)
+    expect(result.resolved.appName).toBe('from-json')
+  })
+
+  it('escapes quotes in appName when generating unh.config.ts', async () => {
+    const root = await createProject(baseProject({
+      'src/manifest.json': JSON.stringify({ name: 'Bob\'s App', h5: { router: { mode: 'hash', base: './' } } }),
+    }))
+
+    const result = await ensureDesktopProject(root, { interactive: false })
+
+    expect(result.resolved.appName).toBe('Bob\'s App')
+    expect(existsSync(join(root, 'unh.config.ts'))).toBe(true)
+  })
 })
