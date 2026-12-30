@@ -3,9 +3,11 @@ import type { BakedDesktopConfig } from '../baked'
 import type { UpdaterEvent } from '../shim/channels'
 import type { DesktopTrayMenuAction } from '../types'
 import { randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { extname, join, sep } from 'node:path'
 import process from 'node:process'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { createConsola } from 'consola/basic'
 import { app, BrowserWindow, ipcMain, Menu, protocol, shell, Tray } from 'electron'
@@ -27,12 +29,25 @@ const logger = createConsola({
 })
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
 
 /** Set by `before-quit` so close-to-tray can tell real quits from window closes. */
 let quitting = false
 
 function getMainWindow(): BrowserWindow | null {
   return mainWindow
+}
+
+function showMainWindow(baked: BakedDesktopConfig): void {
+  const window = getMainWindow()
+  if (!window) {
+    createMainWindow(baked)
+    return
+  }
+  if (window.isMinimized())
+    window.restore()
+  window.show()
+  window.focus()
 }
 
 function savedRoot(): string {
@@ -123,14 +138,63 @@ function registerDesktopFileProtocol(): void {
   ])
 }
 
+function parseByteRange(rangeHeader: string, size: number): { start: number, end: number } | undefined {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+  if (!match || size === 0)
+    return undefined
+  const [, startRaw, endRaw] = match
+  if (startRaw === '' && endRaw === '')
+    return undefined
+
+  if (startRaw === '') {
+    const suffix = Number(endRaw)
+    if (!Number.isFinite(suffix) || suffix <= 0)
+      return undefined
+    return { start: Math.max(size - suffix, 0), end: size - 1 }
+  }
+
+  const start = Number(startRaw)
+  const end = endRaw === '' ? size - 1 : Math.min(Number(endRaw), size - 1)
+  if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || end < start || start >= size)
+    return undefined
+  return { start, end }
+}
+
 async function serveDesktopFileRequest(request: Request): Promise<Response> {
   try {
     const root = await realpath(savedRoot())
     const resolved = await realpath(parseDesktopFileUrl(request.url))
     if (!isInsideRoots(resolved, [root]))
       return new Response('forbidden', { status: 403 })
-    const data = await readFile(resolved)
-    return new Response(new Uint8Array(data), { headers: { 'content-type': mimeFromExtension(resolved) } })
+    const { size } = await stat(resolved)
+    const contentType = mimeFromExtension(resolved)
+    const rangeHeader = request.headers?.get('range')
+    if (rangeHeader) {
+      const range = parseByteRange(rangeHeader, size)
+      if (!range)
+        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } })
+
+      const stream = Readable.toWeb(createReadStream(resolved, range)) as ReadableStream
+      return new Response(stream, {
+        status: 206,
+        headers: {
+          'content-type': contentType,
+          'accept-ranges': 'bytes',
+          'content-length': String(range.end - range.start + 1),
+          'content-range': `bytes ${range.start}-${range.end}/${size}`,
+        },
+      })
+    }
+
+    const stream = Readable.toWeb(createReadStream(resolved)) as ReadableStream
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': contentType,
+        'accept-ranges': 'bytes',
+        'content-length': String(size),
+      },
+    })
   }
   catch {
     return new Response('not found', { status: 404 })
@@ -141,7 +205,9 @@ let lastUpdaterEvent: UpdaterEvent | undefined
 
 function sendUpdaterEvent(event: UpdaterEvent): void {
   lastUpdaterEvent = event
-  getMainWindow()?.webContents.send(updaterEventChannel, event)
+  const win = getMainWindow()
+  if (win && !win.isDestroyed())
+    win.webContents.send(updaterEventChannel, event)
 }
 
 function registerIpcHandlers(): void {
@@ -174,7 +240,7 @@ function registerIpcHandlers(): void {
     const fileList = await Promise.all(names.map(async (name) => {
       const filePath = join(savedRoot(), name)
       const stats = await stat(filePath)
-      return { filePath: toDesktopFileUrl(filePath), size: stats.size, createTime: Math.round(stats.birthtimeMs) }
+      return { filePath: toDesktopFileUrl(filePath), size: stats.size, createTime: Math.floor((stats.birthtimeMs || stats.mtimeMs) / 1000) }
     }))
     return { fileList }
   })
@@ -183,7 +249,7 @@ function registerIpcHandlers(): void {
     const data = assertObjectPayload(payload)
     const filePath = await pathFromManagedValue(data.filePath, [savedRoot()], 'filePath')
     const stats = await stat(filePath)
-    return { size: stats.size, createTime: Math.round(stats.birthtimeMs) }
+    return { size: stats.size, createTime: Math.floor((stats.birthtimeMs || stats.mtimeMs) / 1000) }
   })
 
   ipcMain.handle(shimChannels.removeSavedFile, async (_event, payload) => {
@@ -356,7 +422,7 @@ function createMainWindow(baked: BakedDesktopConfig): BrowserWindow {
 
   hardenNavigation(mainWindow, devUrl)
 
-  if (window.closeToTray) {
+  if (window.closeToTray && baked.tray !== false) {
     mainWindow.on('close', (event) => {
       // Hide instead of quitting; a real quit (tray quit, Cmd+Q) sets `quitting` first.
       if (!quitting) {
@@ -386,7 +452,8 @@ function setupTray(baked: BakedDesktopConfig): void {
   if (!iconPath)
     return
   try {
-    const tray = new Tray(iconPath)
+    tray?.destroy()
+    tray = new Tray(iconPath)
     if (trayConfig?.tooltip)
       tray.setToolTip(trayConfig.tooltip)
     const template: MenuItemConstructorOptions[] = (trayConfig?.menu ?? [{ role: 'quit' }]).map((item) => {
@@ -395,7 +462,7 @@ function setupTray(baked: BakedDesktopConfig): void {
           label: item.label,
           enabled: item.enabled,
           visible: item.visible,
-          click: () => runTrayAction(item.action!),
+          click: () => runTrayAction(item.action!, baked),
         }
       }
       return {
@@ -406,20 +473,16 @@ function setupTray(baked: BakedDesktopConfig): void {
       }
     })
     tray.setContextMenu(Menu.buildFromTemplate(template))
-    tray.on('click', () => getMainWindow()?.show())
+    tray.on('click', () => showMainWindow(baked))
   }
   catch (error) {
     logger.error('failed to create tray:', error)
   }
 }
 
-function runTrayAction(action: DesktopTrayMenuAction): void {
+function runTrayAction(action: DesktopTrayMenuAction, baked: BakedDesktopConfig): void {
   if (action === 'show') {
-    const window = getMainWindow()
-    if (window) {
-      window.show()
-      window.focus()
-    }
+    showMainWindow(baked)
   }
   else if (action === 'quit') {
     app.quit()
@@ -442,11 +505,10 @@ async function setupUpdater(baked: BakedDesktopConfig): Promise<void> {
       autoUpdater.autoDownload = updater.autoDownload
     if (updater.autoInstallOnAppQuit !== undefined)
       autoUpdater.autoInstallOnAppQuit = updater.autoInstallOnAppQuit
-    autoUpdater.on('checking-for-update', () => sendUpdaterEvent({ type: 'checkForUpdate' }))
     autoUpdater.on('update-available', () => sendUpdaterEvent({ type: 'updateAvailable' }))
     autoUpdater.on('update-not-available', () => sendUpdaterEvent({ type: 'updateNotAvailable' }))
-    autoUpdater.on('update-downloaded', () => {
-      sendUpdaterEvent({ type: 'updateReady', version: autoUpdater.currentVersion?.version })
+    autoUpdater.on('update-downloaded', (info?: { version?: string }) => {
+      sendUpdaterEvent({ type: 'updateReady', version: info?.version })
       logger.success('update downloaded, it will be installed on quit')
     })
     autoUpdater.on('error', (error: unknown) => {
@@ -492,12 +554,7 @@ export function createDesktopApp(baked: BakedDesktopConfig): void {
   })
 
   app.on('second-instance', () => {
-    const window = getMainWindow()
-    if (!window)
-      return
-    if (window.isMinimized())
-      window.restore()
-    window.focus()
+    showMainWindow(baked)
   })
 
   void app.whenReady().then(async () => {
@@ -509,8 +566,7 @@ export function createDesktopApp(baked: BakedDesktopConfig): void {
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0)
-      createMainWindow(baked)
+    showMainWindow(baked)
   })
 
   app.on('window-all-closed', () => {

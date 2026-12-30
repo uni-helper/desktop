@@ -58,8 +58,7 @@ export const updaterEventChannel = 'desktop:updater:event'
  * from here, so the payload shape cannot drift between the two bundles.
  */
 export type UpdaterEvent
-  = | { type: 'checkForUpdate' }
-    | { type: 'updateAvailable' }
+  = | { type: 'updateAvailable' }
     | { type: 'updateNotAvailable' }
     | { type: 'updateReady', version?: string }
     | { type: 'updateFailed', message: string }

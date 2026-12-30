@@ -28,9 +28,14 @@
     "./shim/channels": "./dist/shim/channels.mjs",
     "./shim/apis": "./dist/shim/apis.mjs",
     "./vite": {
-      "types": "./dist/vite/index.d.mts",
-      "import": "./dist/vite/index.mjs",
-      "require": "./dist/vite/index.cjs"
+      "import": {
+        "types": "./dist/vite/index.d.mts",
+        "default": "./dist/vite/index.mjs"
+      },
+      "require": {
+        "types": "./dist/vite/index.d.cts",
+        "default": "./dist/vite/index.cjs"
+      }
     },
     "./package.json": "./package.json"
   },

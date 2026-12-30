@@ -18,10 +18,17 @@ const state = vi.hoisted(() => ({
   trayInstances: [] as any[],
   trayMenus: [] as any[],
   appListeners: new Map<string, ((...args: any[]) => void)[]>(),
+  updaterListeners: new Map<string, ((...args: any[]) => void)[]>(),
+  updaterCheck: vi.fn<() => Promise<unknown>>(() => Promise.reject(new Error('electron-updater unavailable in tests'))),
 }))
 
 function emitAppEvent(event: string, ...args: any[]): void {
   for (const listener of state.appListeners.get(event) ?? [])
+    listener(...args)
+}
+
+function emitUpdaterEvent(event: string, ...args: any[]): void {
+  for (const listener of state.updaterListeners.get(event) ?? [])
     listener(...args)
 }
 
@@ -35,6 +42,7 @@ vi.mock('electron', async () => {
   class FakeWebContents extends EventEmitter {
     setWindowOpenHandler = vi.fn()
     openDevTools = vi.fn()
+    send = vi.fn()
   }
   class FakeBrowserWindow extends EventEmitter {
     webContents = new FakeWebContents()
@@ -49,6 +57,7 @@ vi.mock('electron', async () => {
     unmaximize = vi.fn()
     isMinimized = vi.fn(() => false)
     isMaximized = vi.fn(() => false)
+    isDestroyed = vi.fn(() => false)
     close = vi.fn()
     constructor(options: Record<string, any>) {
       super()
@@ -89,6 +98,7 @@ vi.mock('electron', async () => {
       setContextMenu = vi.fn()
       setToolTip = vi.fn()
       on = vi.fn()
+      destroy = vi.fn()
       constructor() {
         state.trayInstances.push(this)
       }
@@ -102,8 +112,13 @@ vi.mock('electron', async () => {
 // stubbed to reject: the failure path this suite cares about.
 vi.mock('electron-updater', () => ({
   autoUpdater: {
-    on: () => {},
-    checkForUpdates: () => Promise.reject(new Error('electron-updater unavailable in tests')),
+    currentVersion: { version: '1.0.0' },
+    on: (event: string, listener: (...args: any[]) => void) => {
+      const listeners = state.updaterListeners.get(event) ?? []
+      listeners.push(listener)
+      state.updaterListeners.set(event, listeners)
+    },
+    checkForUpdates: () => state.updaterCheck(),
   },
 }))
 
@@ -124,6 +139,8 @@ beforeEach(async () => {
   state.trayInstances.length = 0
   state.trayMenus.length = 0
   state.appListeners.clear()
+  state.updaterListeners.clear()
+  state.updaterCheck.mockImplementation(() => Promise.reject(new Error('electron-updater unavailable in tests')))
   state.requestSingleInstanceLock.mockReturnValue(true)
   userDataPath = await mkdtemp(join(tmpdir(), 'uni-desktop-runtime-'))
   tempDirs.push(userDataPath)
@@ -297,6 +314,24 @@ describe('saved-file ipc handlers', () => {
       .toThrow('full')
   })
 
+  it('getSavedFileList and getSavedFileInfo report createTime in Unix seconds', async () => {
+    await boot()
+    const saveHandler = state.ipcHandlers.get('desktop:uni:saveFile')!
+    const listHandler = state.ipcHandlers.get('desktop:uni:getSavedFileList')!
+    const infoHandler = state.ipcHandlers.get('desktop:uni:getSavedFileInfo')!
+
+    const { savedFilePath } = await saveHandler({}, { bytes: new Uint8Array([1, 2, 3]), mime: 'image/png' }) as { savedFilePath: string }
+    const nowSeconds = Math.floor(Date.now() / 1000)
+
+    const { fileList } = await listHandler({}, undefined) as { fileList: Array<{ filePath: string, size: number, createTime: number }> }
+    expect(fileList).toHaveLength(1)
+    expect(Math.abs(fileList[0]!.createTime - nowSeconds)).toBeLessThan(60)
+
+    const info = await infoHandler({}, { filePath: savedFilePath }) as { size: number, createTime: number }
+    expect(info.size).toBe(3)
+    expect(Math.abs(info.createTime - nowSeconds)).toBeLessThan(60)
+  })
+
   it('saveFile still succeeds under the caps', async () => {
     await boot()
     const handler = state.ipcHandlers.get('desktop:uni:saveFile')!
@@ -321,6 +356,38 @@ describe('desktop-file protocol', () => {
     expect(response.status).toBe(200)
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(content)
     expect(response.headers.get('content-type')).toBe('image/png')
+    expect(response.headers.get('accept-ranges')).toBe('bytes')
+    expect(response.headers.get('content-length')).toBe(String(content.byteLength))
+  })
+
+  it('serves HTTP Range requests with 206 and rejects unsatisfiable ranges with 416', async () => {
+    await boot()
+    await mkdir(savedRoot(), { recursive: true })
+    const filePath = join(savedRoot(), 'clip.mp4')
+    await writeFile(filePath, '0123456789')
+    const handler = state.protocolHandlers.get('desktop-file')!
+    const url = toDesktopFileUrl(filePath)
+
+    const slice = await handler(new Request(url, { headers: { range: 'bytes=0-3' } }))
+    expect(slice.status).toBe(206)
+    expect(slice.headers.get('content-range')).toBe('bytes 0-3/10')
+    expect(slice.headers.get('content-length')).toBe('4')
+    expect(slice.headers.get('accept-ranges')).toBe('bytes')
+    expect(await slice.text()).toBe('0123')
+
+    const fromStart = await handler(new Request(url, { headers: { range: 'bytes=4-' } }))
+    expect(fromStart.status).toBe(206)
+    expect(fromStart.headers.get('content-range')).toBe('bytes 4-9/10')
+    expect(await fromStart.text()).toBe('456789')
+
+    const suffix = await handler(new Request(url, { headers: { range: 'bytes=-5' } }))
+    expect(suffix.status).toBe(206)
+    expect(suffix.headers.get('content-range')).toBe('bytes 5-9/10')
+    expect(await suffix.text()).toBe('56789')
+
+    const invalid = await handler(new Request(url, { headers: { range: 'bytes=100-200' } }))
+    expect(invalid.status).toBe(416)
+    expect(invalid.headers.get('content-range')).toBe('bytes */10')
   })
 
   it('404 for a missing file', async () => {
@@ -529,6 +596,24 @@ describe('app lifecycle', () => {
 
     await expect(handler({}, undefined)).rejects.toThrow('no downloaded update')
   })
+
+  it('forwards updater events and reports the downloaded version', async () => {
+    state.updaterCheck.mockResolvedValueOnce(undefined)
+    runtime.createDesktopApp({ ...bakedFixture(), updater: { autoDownload: true } })
+    await vi.waitFor(() => expect(state.updaterListeners.has('update-downloaded')).toBe(true))
+
+    emitUpdaterEvent('update-available')
+    expect(state.window.webContents.send).toHaveBeenLastCalledWith('desktop:updater:event', { type: 'updateAvailable' })
+
+    emitUpdaterEvent('update-not-available')
+    expect(state.window.webContents.send).toHaveBeenLastCalledWith('desktop:updater:event', { type: 'updateNotAvailable' })
+
+    emitUpdaterEvent('update-downloaded', { version: '2.0.0' })
+    expect(state.window.webContents.send).toHaveBeenLastCalledWith('desktop:updater:event', { type: 'updateReady', version: '2.0.0' })
+
+    const getState = state.ipcHandlers.get('desktop:uni:getUpdateManager')!
+    await expect(getState({}, undefined)).resolves.toEqual({ event: { type: 'updateReady', version: '2.0.0' } })
+  })
 })
 
 describe('fs manager prototype', () => {
@@ -616,6 +701,21 @@ describe('tray actions', () => {
     // The action is fire-and-forget: it must not reject into the menu click.
     expect(() => state.trayMenus.at(-1)![0].click()).not.toThrow()
   })
+
+  it('recreates the main window from tray show after close', async () => {
+    runtime.createDesktopApp({
+      ...bakedFixture(),
+      tray: { icon: 'tray-icon.png', menu: [{ label: 'Show', action: 'show' }] },
+    })
+    await vi.waitFor(() => expect(state.trayInstances).toHaveLength(1))
+    const firstWindow = state.window
+
+    firstWindow.emit('closed')
+    state.trayMenus.at(-1)![0].click()
+
+    expect(state.window).not.toBe(firstWindow)
+    expect(state.window.loadFile).toHaveBeenCalled()
+  })
 })
 
 describe('close to tray', () => {
@@ -626,6 +726,7 @@ describe('close to tray', () => {
   it('closeToTray hides instead of closing until a real quit', async () => {
     runtime.createDesktopApp({
       ...bakedFixture(),
+      tray: { icon: 'tray-icon.png' },
       window: { ...bakedFixture().window, closeToTray: true },
     })
     await vi.waitFor(() => expect(state.windowOptions).toBeDefined())
@@ -637,6 +738,40 @@ describe('close to tray', () => {
 
     emitAppEvent('before-quit')
     event = closeEvent()
+    state.window.emit('close', event)
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('closeToTray restores hidden windows on activate and second-instance', async () => {
+    runtime.createDesktopApp({
+      ...bakedFixture(),
+      tray: { icon: 'tray-icon.png' },
+      window: { ...bakedFixture().window, closeToTray: true },
+    })
+    await vi.waitFor(() => expect(state.windowOptions).toBeDefined())
+
+    state.window.emit('close', closeEvent())
+    state.window.isMinimized.mockReturnValue(true)
+
+    emitAppEvent('activate')
+    expect(state.window.restore).toHaveBeenCalledTimes(1)
+    expect(state.window.show).toHaveBeenCalledTimes(1)
+    expect(state.window.focus).toHaveBeenCalledTimes(1)
+
+    emitAppEvent('second-instance')
+    expect(state.window.show).toHaveBeenCalledTimes(2)
+    expect(state.window.focus).toHaveBeenCalledTimes(2)
+  })
+
+  it('closeToTray without a tray keeps default close', async () => {
+    runtime.createDesktopApp({
+      ...bakedFixture(),
+      tray: false,
+      window: { ...bakedFixture().window, closeToTray: true },
+    })
+    await vi.waitFor(() => expect(state.windowOptions).toBeDefined())
+
+    const event = closeEvent()
     state.window.emit('close', event)
     expect(event.preventDefault).not.toHaveBeenCalled()
   })

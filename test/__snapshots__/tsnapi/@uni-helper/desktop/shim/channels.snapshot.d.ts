@@ -6,8 +6,6 @@ export type FsChannel = (typeof fsChannels)[keyof typeof fsChannels];
 export type ShimChannel = (typeof shimChannels)[keyof typeof shimChannels];
 export type UpdaterChannel = (typeof updaterChannels)[keyof typeof updaterChannels];
 export type UpdaterEvent = {
-  type: 'checkForUpdate';
-} | {
   type: 'updateAvailable';
 } | {
   type: 'updateNotAvailable';

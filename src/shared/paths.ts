@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 /** Directory (relative to the project root) receiving the assembled app from a build. */
@@ -38,12 +38,12 @@ const DEFAULT_ICON_FILE = 'icon.png'
 
 /** File name of the window icon inside the app resources directory. */
 export function appIconFileName(iconPath: string): string {
-  return `icon${extensionOf(iconPath)}`
+  return `icon${extname(iconPath) || '.png'}`
 }
 
 /** File name of the tray icon inside the app resources directory. */
 export function trayIconFileName(iconPath: string): string {
-  return `tray-icon${extensionOf(iconPath)}`
+  return `tray-icon${extname(iconPath) || '.png'}`
 }
 
 /**
@@ -59,9 +59,4 @@ export function defaultIconPath(): string {
       return candidate
   }
   throw new Error(`cannot locate the built-in app icon near ${here}`)
-}
-
-function extensionOf(filePath: string): string {
-  const index = filePath.lastIndexOf('.')
-  return index === -1 ? '.png' : filePath.slice(index)
 }

@@ -237,6 +237,25 @@ export default defineConfig({ desktop: { window: { title: 'TS Title' } } })`,
     expect(resolved.description).toBe('Example app')
   })
 
+  it('warns when closeToTray is enabled without a tray', async () => {
+    const root = await createProject({
+      'src/manifest.json': JSON.stringify({
+        name: 'app',
+        h5: { router: { mode: 'hash', base: './' } },
+      }),
+      'unh.config.json': JSON.stringify({
+        desktop: {
+          window: { closeToTray: true },
+          tray: false,
+        },
+      }),
+    })
+
+    const { warnings } = await resolveDesktopConfig(root)
+
+    expect(warnings).toContain('window.closeToTray is enabled without tray config; closing the window will quit normally')
+  })
+
   it('bakes a serializable config', async () => {
     const root = await createProject({
       'src/manifest.json': JSON.stringify({ name: 'app', h5: { title: 'Baked' } }),

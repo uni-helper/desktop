@@ -54,7 +54,7 @@ describe('getFileSystemManager prototype', () => {
   })
 
   it('rejects unsupported encodings and missing paths without touching the bridge', async () => {
-    createBridge()
+    const bridge = createBridge()
     const manager = getFileSystemManager()
 
     await expect(manager.readFile({ filePath: 'desktop-file://f/a.txt', encoding: 'base64' }))
@@ -66,6 +66,7 @@ describe('getFileSystemManager prototype', () => {
     await expect(manager.writeFile({ data: 'x' } as any))
       .rejects
       .toMatchObject({ errMsg: 'writeFile:fail filePath is required' })
+    expect(bridge.invoke).not.toHaveBeenCalled()
   })
 
   it('fails with a uni-style error outside the desktop shell', async () => {

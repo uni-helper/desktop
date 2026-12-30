@@ -25,6 +25,7 @@ export interface DevAppBundleOptions {
 const DEV_BUNDLE_CACHE = join(DEV_APP_DIR, 'electron-cache')
 
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy'
+const PLUTIL = '/usr/bin/plutil'
 const SIPS = '/usr/bin/sips'
 const ICONUTIL = '/usr/bin/iconutil'
 const CODESIGN = '/usr/bin/codesign'
@@ -75,12 +76,9 @@ export function sanitizeBundleName(name: string): string {
   return cleaned || 'app'
 }
 
-/** Set an Info.plist value with PlistBuddy, adding the key when it is missing. */
+/** Set an Info.plist string value via plutil so values with quotes pass verbatim. */
 async function plistSet(plist: string, key: string, value: string): Promise<boolean> {
-  const set = await exec(PLIST_BUDDY, ['-c', `Set :${key} ${value}`, plist])
-  if (set.code === 0)
-    return true
-  return (await exec(PLIST_BUDDY, ['-c', `Add :${key} string ${value}`, plist])).code === 0
+  return (await exec(PLUTIL, ['-replace', key, '-string', value, plist])).code === 0
 }
 
 /** Sizes (and their @2x doubles) an `.iconset` folder may contain. */

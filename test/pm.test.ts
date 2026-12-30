@@ -1,8 +1,10 @@
+import { EventEmitter } from 'node:events'
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, describe, expect, it } from 'vitest'
-import { addCommand, detectPackageManager, quoteWindowsArg } from '../src/orchestrate/pm'
+import process from 'node:process'
+import { afterAll, describe, expect, it, vi } from 'vitest'
+import { addCommand, detectPackageManager, quoteWindowsArg, spawnAwait } from '../src/orchestrate/pm'
 
 const tempDirs: string[] = []
 
@@ -53,5 +55,45 @@ describe('quoteWindowsArg', () => {
     ['nospace"q x', '"nospace""q x"'],
   ])('quotes %j → %j', (input, expected) => {
     expect(quoteWindowsArg(input)).toBe(expected)
+  })
+})
+
+describe('spawnAwait', () => {
+  it('runs process.execPath directly when shell is false', async () => {
+    await expect(
+      spawnAwait(process.execPath, ['-e', 'process.exit(0)'], { cwd: process.cwd(), shell: false }),
+    ).resolves.toBeUndefined()
+  })
+
+  it('quotes cmd and args on win32 only when shell is enabled', async () => {
+    const spawnMock = vi.fn(() => {
+      const child = new EventEmitter()
+      queueMicrotask(() => child.emit('exit', 0))
+      return child
+    })
+    const platformSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32')
+    vi.resetModules()
+    vi.doMock('node:child_process', () => ({ spawn: spawnMock }))
+    try {
+      const { spawnAwait: mockedSpawnAwait } = await import('../src/orchestrate/pm')
+      await mockedSpawnAwait('C:\\Program Files\\nodejs\\node.exe', ['--config', 'D:\\my app\\config.json'], { cwd: 'D:\\my app' })
+      expect(spawnMock).toHaveBeenLastCalledWith(
+        '"C:\\Program Files\\nodejs\\node.exe"',
+        ['--config', '"D:\\my app\\config.json"'],
+        { cwd: 'D:\\my app', stdio: 'inherit', shell: true },
+      )
+
+      await mockedSpawnAwait('C:\\Program Files\\nodejs\\node.exe', ['--config', 'D:\\my app\\config.json'], { cwd: 'D:\\my app', shell: false })
+      expect(spawnMock).toHaveBeenLastCalledWith(
+        'C:\\Program Files\\nodejs\\node.exe',
+        ['--config', 'D:\\my app\\config.json'],
+        { cwd: 'D:\\my app', stdio: 'inherit', shell: false },
+      )
+    }
+    finally {
+      vi.doUnmock('node:child_process')
+      vi.resetModules()
+      platformSpy.mockRestore()
+    }
   })
 })

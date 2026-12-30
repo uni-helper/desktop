@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { normalizeConfig } from '../src/config/resolve'
 import { createElectronBuilderConfig } from '../src/orchestrate/pack'
+import { appIconFileName, trayIconFileName } from '../src/shared/paths'
 
 let projectRoot: string
 
@@ -103,5 +104,7 @@ describe('createElectronBuilderConfig', () => {
     }), projectRoot, electronVersion)
 
     expect((config as any).win.icon).toBe('resources/icon.jpg')
+    expect(appIconFileName('/tmp/v1.0/icon')).toBe('icon.png')
+    expect(trayIconFileName('/tmp/v1.0/tray')).toBe('tray-icon.png')
   })
 })

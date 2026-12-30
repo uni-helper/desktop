@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
+import { DesktopError } from '../src/error'
 import { bundleEntry, bundlePreload } from '../src/orchestrate/bundle'
 
 const outDir = join(tmpdir(), `uni-desktop-bundle-${Date.now()}`)
@@ -72,7 +73,7 @@ describe('bundleEntry', () => {
     await bundleEntry({
       entryPath: join(templateDir, 'main.ts'),
       outDir,
-      baked,
+      baked: { ...baked, updater: {} },
       alias: { '@uni-helper/desktop/shim': shimSource, '@uni-helper/desktop/shim/channels': shimChannelsSource },
     })
 
@@ -81,6 +82,56 @@ describe('bundleEntry', () => {
     // resolve electron-updater and auto update silently died.
     expect(output).not.toContain('require("electron-updater")')
     expect(output).toContain('autoUpdater')
+  })
+
+  it('keeps electron-updater external when updater is disabled', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'uni-desktop-bundle-no-updater-'))
+    const isolatedOut = join(dir, 'out')
+    const entry = join(dir, 'entry.ts')
+    await writeFile(entry, 'export const load = () => import("electron-updater")\n')
+    try {
+      await bundleEntry({
+        entryPath: entry,
+        outDir: isolatedOut,
+        baked: { ...baked, updater: false },
+      })
+      const isolatedOutput = await readFile(join(isolatedOut, 'main.cjs'), 'utf8')
+      expect(isolatedOutput).toContain('import("electron-updater")')
+
+      await bundleEntry({
+        entryPath: join(templateDir, 'main.ts'),
+        outDir,
+        baked: { ...baked, updater: false },
+        alias: { '@uni-helper/desktop/shim': shimSource, '@uni-helper/desktop/shim/channels': shimChannelsSource },
+      })
+      const mainOutput = await readFile(join(outDir, 'main.cjs'), 'utf8')
+      expect(mainOutput).toContain('import("electron-updater")')
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('throws DesktopError when updater is enabled and electron-updater is missing', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'uni-desktop-bundle-missing-updater-'))
+    const isolatedOut = join(dir, 'out')
+    const entry = join(dir, 'entry.ts')
+    await writeFile(entry, 'export const load = () => import("electron-updater")\n')
+    try {
+      await expect(bundleEntry({
+        entryPath: entry,
+        outDir: isolatedOut,
+        baked: { ...baked, updater: {} },
+      })).rejects.toThrow(DesktopError)
+      await expect(bundleEntry({
+        entryPath: entry,
+        outDir: isolatedOut,
+        baked: { ...baked, updater: {} },
+      })).rejects.toThrow('electron-updater')
+    }
+    finally {
+      await rm(dir, { recursive: true, force: true })
+    }
   })
 })
 

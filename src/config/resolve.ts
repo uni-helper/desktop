@@ -213,17 +213,21 @@ function collectWarnings(manifest: ManifestInfo | undefined): string[] {
   return warnings
 }
 
-async function loadUserConfig(root: string): Promise<DesktopConfig | undefined> {
-  const { config } = await loadConfig<UnhConfig>({
+async function loadUserConfig(root: string): Promise<{ config: DesktopConfig | undefined, hasConfigFile: boolean }> {
+  const { config, sources } = await loadConfig<UnhConfig>({
     sources: [{ files: 'unh.config' }],
     cwd: root,
   })
-  return config?.desktop
+  return {
+    config: config?.desktop,
+    hasConfigFile: sources.length > 0,
+  }
 }
 
 export interface ResolveResult {
   resolved: ResolvedConfig
   userConfig: DesktopConfig | undefined
+  hasConfigFile: boolean
   warnings: string[]
 }
 
@@ -231,10 +235,12 @@ export async function resolveDesktopConfig(cwd?: string): Promise<ResolveResult>
   const root = resolve(cwd ?? process.cwd())
   const manifest = await readManifest(root)
   const project = await readProjectInfo(root)
-  const userConfig = await loadUserConfig(root)
+  const { config: userConfig, hasConfigFile } = await loadUserConfig(root)
   const warnings = collectWarnings(manifest)
   const resolved = normalizeConfig(userConfig ?? {}, manifest, root, project)
-  return { resolved, userConfig, warnings }
+  if (resolved.window.closeToTray && !resolved.tray)
+    warnings.push('window.closeToTray is enabled without tray config; closing the window will quit normally')
+  return { resolved, userConfig, hasConfigFile, warnings }
 }
 
 /**

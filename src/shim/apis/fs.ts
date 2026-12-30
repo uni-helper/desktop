@@ -27,6 +27,8 @@ function fsReadFile(options: any = {}): Promise<{ data: string | ArrayBuffer }> 
     async () => {
       if (typeof options.filePath !== 'string')
         throw new Error('filePath is required')
+      if (options.encoding && options.encoding !== 'utf-8' && options.encoding !== 'utf8')
+        throw new Error(`encoding "${options.encoding}" is not supported by the prototype`)
       const res = await getBridgeOrThrow().invoke(fsChannels.readFile, { filePath: options.filePath }) as { data: ArrayBuffer }
       return { data: decode(new Uint8Array(res.data), options.encoding) }
     },
