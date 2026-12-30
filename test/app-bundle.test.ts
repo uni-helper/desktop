@@ -109,6 +109,17 @@ describe.skipIf(process.platform !== 'darwin')('patchAppBundle', () => {
     expect(icns.toString()).not.toContain('original icns bytes')
   }, 30_000)
 
+  it('preserves quotes in CFBundleName and CFBundleDisplayName', async () => {
+    const app = await createFakeBundle(await newTempRoot())
+    const appName = 'Bob\'s "Dev" App'
+
+    expect(await patchAppBundle(app, { appName, appId: 'desktop.uniapp.bobs-app', icon: ICON, sign: false })).toBe(true)
+
+    const plist = join(app, 'Contents', 'Info.plist')
+    expect(await printPlist(plist, 'CFBundleName')).toBe(appName)
+    expect(await printPlist(plist, 'CFBundleDisplayName')).toBe(appName)
+  }, 30_000)
+
   it('fails without an Info.plist to patch', async () => {
     const app = join(root, 'NotAnApp')
     await mkdir(app, { recursive: true })
