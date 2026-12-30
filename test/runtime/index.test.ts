@@ -338,6 +338,38 @@ describe('desktop-file protocol', () => {
     expect(response.status).toBe(200)
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(content)
     expect(response.headers.get('content-type')).toBe('image/png')
+    expect(response.headers.get('accept-ranges')).toBe('bytes')
+    expect(response.headers.get('content-length')).toBe(String(content.byteLength))
+  })
+
+  it('serves HTTP Range requests with 206 and rejects unsatisfiable ranges with 416', async () => {
+    await boot()
+    await mkdir(savedRoot(), { recursive: true })
+    const filePath = join(savedRoot(), 'clip.mp4')
+    await writeFile(filePath, '0123456789')
+    const handler = state.protocolHandlers.get('desktop-file')!
+    const url = toDesktopFileUrl(filePath)
+
+    const slice = await handler(new Request(url, { headers: { range: 'bytes=0-3' } }))
+    expect(slice.status).toBe(206)
+    expect(slice.headers.get('content-range')).toBe('bytes 0-3/10')
+    expect(slice.headers.get('content-length')).toBe('4')
+    expect(slice.headers.get('accept-ranges')).toBe('bytes')
+    expect(await slice.text()).toBe('0123')
+
+    const fromStart = await handler(new Request(url, { headers: { range: 'bytes=4-' } }))
+    expect(fromStart.status).toBe(206)
+    expect(fromStart.headers.get('content-range')).toBe('bytes 4-9/10')
+    expect(await fromStart.text()).toBe('456789')
+
+    const suffix = await handler(new Request(url, { headers: { range: 'bytes=-5' } }))
+    expect(suffix.status).toBe(206)
+    expect(suffix.headers.get('content-range')).toBe('bytes 5-9/10')
+    expect(await suffix.text()).toBe('56789')
+
+    const invalid = await handler(new Request(url, { headers: { range: 'bytes=100-200' } }))
+    expect(invalid.status).toBe(416)
+    expect(invalid.headers.get('content-range')).toBe('bytes */10')
   })
 
   it('404 for a missing file', async () => {

@@ -3,9 +3,11 @@ import type { BakedDesktopConfig } from '../baked'
 import type { UpdaterEvent } from '../shim/channels'
 import type { DesktopTrayMenuAction } from '../types'
 import { randomUUID } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { mkdir, readdir, readFile, realpath, stat, unlink, writeFile } from 'node:fs/promises'
 import { extname, join, sep } from 'node:path'
 import process from 'node:process'
+import { Readable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { createConsola } from 'consola/basic'
 import { app, BrowserWindow, ipcMain, Menu, protocol, shell, Tray } from 'electron'
@@ -136,14 +138,63 @@ function registerDesktopFileProtocol(): void {
   ])
 }
 
+function parseByteRange(rangeHeader: string, size: number): { start: number, end: number } | undefined {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim())
+  if (!match || size === 0)
+    return undefined
+  const [, startRaw, endRaw] = match
+  if (startRaw === '' && endRaw === '')
+    return undefined
+
+  if (startRaw === '') {
+    const suffix = Number(endRaw)
+    if (!Number.isFinite(suffix) || suffix <= 0)
+      return undefined
+    return { start: Math.max(size - suffix, 0), end: size - 1 }
+  }
+
+  const start = Number(startRaw)
+  const end = endRaw === '' ? size - 1 : Math.min(Number(endRaw), size - 1)
+  if (Number.isNaN(start) || Number.isNaN(end) || start < 0 || end < start || start >= size)
+    return undefined
+  return { start, end }
+}
+
 async function serveDesktopFileRequest(request: Request): Promise<Response> {
   try {
     const root = await realpath(savedRoot())
     const resolved = await realpath(parseDesktopFileUrl(request.url))
     if (!isInsideRoots(resolved, [root]))
       return new Response('forbidden', { status: 403 })
-    const data = await readFile(resolved)
-    return new Response(new Uint8Array(data), { headers: { 'content-type': mimeFromExtension(resolved) } })
+    const { size } = await stat(resolved)
+    const contentType = mimeFromExtension(resolved)
+    const rangeHeader = request.headers?.get('range')
+    if (rangeHeader) {
+      const range = parseByteRange(rangeHeader, size)
+      if (!range)
+        return new Response(null, { status: 416, headers: { 'content-range': `bytes */${size}` } })
+
+      const stream = Readable.toWeb(createReadStream(resolved, range)) as ReadableStream
+      return new Response(stream, {
+        status: 206,
+        headers: {
+          'content-type': contentType,
+          'accept-ranges': 'bytes',
+          'content-length': String(range.end - range.start + 1),
+          'content-range': `bytes ${range.start}-${range.end}/${size}`,
+        },
+      })
+    }
+
+    const stream = Readable.toWeb(createReadStream(resolved)) as ReadableStream
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        'content-type': contentType,
+        'accept-ranges': 'bytes',
+        'content-length': String(size),
+      },
+    })
   }
   catch {
     return new Response('not found', { status: 404 })
