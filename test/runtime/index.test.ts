@@ -18,10 +18,17 @@ const state = vi.hoisted(() => ({
   trayInstances: [] as any[],
   trayMenus: [] as any[],
   appListeners: new Map<string, ((...args: any[]) => void)[]>(),
+  updaterListeners: new Map<string, ((...args: any[]) => void)[]>(),
+  updaterCheck: vi.fn(() => Promise.reject(new Error('electron-updater unavailable in tests'))),
 }))
 
 function emitAppEvent(event: string, ...args: any[]): void {
   for (const listener of state.appListeners.get(event) ?? [])
+    listener(...args)
+}
+
+function emitUpdaterEvent(event: string, ...args: any[]): void {
+  for (const listener of state.updaterListeners.get(event) ?? [])
     listener(...args)
 }
 
@@ -35,6 +42,7 @@ vi.mock('electron', async () => {
   class FakeWebContents extends EventEmitter {
     setWindowOpenHandler = vi.fn()
     openDevTools = vi.fn()
+    send = vi.fn()
   }
   class FakeBrowserWindow extends EventEmitter {
     webContents = new FakeWebContents()
@@ -49,6 +57,7 @@ vi.mock('electron', async () => {
     unmaximize = vi.fn()
     isMinimized = vi.fn(() => false)
     isMaximized = vi.fn(() => false)
+    isDestroyed = vi.fn(() => false)
     close = vi.fn()
     constructor(options: Record<string, any>) {
       super()
@@ -102,8 +111,13 @@ vi.mock('electron', async () => {
 // stubbed to reject: the failure path this suite cares about.
 vi.mock('electron-updater', () => ({
   autoUpdater: {
-    on: () => {},
-    checkForUpdates: () => Promise.reject(new Error('electron-updater unavailable in tests')),
+    currentVersion: { version: '1.0.0' },
+    on: (event: string, listener: (...args: any[]) => void) => {
+      const listeners = state.updaterListeners.get(event) ?? []
+      listeners.push(listener)
+      state.updaterListeners.set(event, listeners)
+    },
+    checkForUpdates: () => state.updaterCheck(),
   },
 }))
 
@@ -124,6 +138,8 @@ beforeEach(async () => {
   state.trayInstances.length = 0
   state.trayMenus.length = 0
   state.appListeners.clear()
+  state.updaterListeners.clear()
+  state.updaterCheck.mockImplementation(() => Promise.reject(new Error('electron-updater unavailable in tests')))
   state.requestSingleInstanceLock.mockReturnValue(true)
   userDataPath = await mkdtemp(join(tmpdir(), 'uni-desktop-runtime-'))
   tempDirs.push(userDataPath)
@@ -528,6 +544,24 @@ describe('app lifecycle', () => {
     const handler = state.ipcHandlers.get('desktop:uni:applyUpdate')!
 
     await expect(handler({}, undefined)).rejects.toThrow('no downloaded update')
+  })
+
+  it('forwards updater events and reports the downloaded version', async () => {
+    state.updaterCheck.mockResolvedValueOnce(undefined)
+    runtime.createDesktopApp({ ...bakedFixture(), updater: { autoDownload: true } })
+    await vi.waitFor(() => expect(state.updaterListeners.has('update-downloaded')).toBe(true))
+
+    emitUpdaterEvent('update-available')
+    expect(state.window.webContents.send).toHaveBeenLastCalledWith('desktop:updater:event', { type: 'updateAvailable' })
+
+    emitUpdaterEvent('update-not-available')
+    expect(state.window.webContents.send).toHaveBeenLastCalledWith('desktop:updater:event', { type: 'updateNotAvailable' })
+
+    emitUpdaterEvent('update-downloaded', { version: '2.0.0' })
+    expect(state.window.webContents.send).toHaveBeenLastCalledWith('desktop:updater:event', { type: 'updateReady', version: '2.0.0' })
+
+    const getState = state.ipcHandlers.get('desktop:uni:getUpdateManager')!
+    await expect(getState({}, undefined)).resolves.toEqual({ event: { type: 'updateReady', version: '2.0.0' } })
   })
 })
 

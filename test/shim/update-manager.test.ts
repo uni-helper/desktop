@@ -7,6 +7,9 @@ let lastStateEvent: unknown
 
 function createBridge(overrides: Partial<DesktopBridge> = {}) {
   let hook: ((event: unknown) => void) | undefined
+  const onUpdaterEvent = vi.fn((callback: (event: unknown) => void) => {
+    hook = callback
+  })
   const invoke = vi.fn(async (channel: string) => {
     if (channel === 'desktop:uni:getUpdateManager')
       return { event: lastStateEvent }
@@ -14,13 +17,11 @@ function createBridge(overrides: Partial<DesktopBridge> = {}) {
   })
   const bridge: DesktopBridge = {
     invoke,
-    onUpdaterEvent: (callback: (event: unknown) => void) => {
-      hook = callback
-    },
+    onUpdaterEvent,
     ...overrides,
   }
   window.__UNI_DESKTOP_BRIDGE__ = bridge
-  return { invoke, deliver: (event: unknown) => hook?.(event) }
+  return { invoke, onUpdaterEvent, deliver: (event: unknown) => hook?.(event) }
 }
 
 beforeEach(() => {
@@ -43,16 +44,56 @@ describe('getUpdateManager', () => {
     manager.onUpdateReady(onReady)
     manager.onUpdateFailed(onFailed)
 
-    bridge.deliver({ type: 'checkForUpdate' })
+    bridge.deliver({ type: 'updateAvailable' })
+    bridge.deliver({ type: 'updateNotAvailable' })
     bridge.deliver({ type: 'updateReady', version: '2.0.0' })
     bridge.deliver({ type: 'updateFailed', message: 'network down' })
-    // Events without a uni-spec listener are stored but not delivered.
-    bridge.deliver({ type: 'updateAvailable' })
 
-    expect(onCheck).toHaveBeenCalledWith({ errMsg: 'ok' })
+    expect(onCheck).toHaveBeenNthCalledWith(1, { hasUpdate: true })
+    expect(onCheck).toHaveBeenNthCalledWith(2, { hasUpdate: false })
     expect(onReady).toHaveBeenCalledWith({ errMsg: 'ok', version: '2.0.0' })
     expect(onFailed).toHaveBeenCalledWith({ errMsg: 'network down' })
-    expect(onCheck).toHaveBeenCalledTimes(1)
+  })
+
+  it('returns a singleton per bridge and registers one event listener', () => {
+    const bridge = createBridge()
+    const first = getUpdateManager()!
+    const second = getUpdateManager()!
+
+    expect(second).toBe(first)
+    expect(bridge.onUpdaterEvent).toHaveBeenCalledTimes(1)
+  })
+
+  it('skips stale initial pull once a live event has arrived', async () => {
+    lastStateEvent = { type: 'updateReady', version: '1.0.0' }
+    let resolvePull!: (value: unknown) => void
+    const invoke = vi.fn((channel: string) => {
+      if (channel === 'desktop:uni:getUpdateManager')
+        return new Promise((resolve) => { resolvePull = resolve })
+      return Promise.resolve({})
+    })
+    const bridge = createBridge({ invoke })
+    const manager = getUpdateManager()!
+    const onReady = vi.fn()
+    manager.onUpdateReady(onReady)
+
+    bridge.deliver({ type: 'updateReady', version: '2.0.0' })
+    resolvePull({ event: lastStateEvent })
+    await Promise.resolve()
+
+    expect(onReady).toHaveBeenCalledTimes(1)
+    expect(onReady).toHaveBeenCalledWith({ errMsg: 'ok', version: '2.0.0' })
+  })
+
+  it('replays the last matching event to late subscribers', async () => {
+    const bridge = createBridge()
+    const manager = getUpdateManager()!
+    bridge.deliver({ type: 'updateReady', version: '2.5.0' })
+
+    const onReady = vi.fn()
+    manager.onUpdateReady(onReady)
+
+    await vi.waitFor(() => expect(onReady).toHaveBeenCalledWith({ errMsg: 'ok', version: '2.5.0' }))
   })
 
   it('pulls the last event on late subscribe via the state channel', async () => {

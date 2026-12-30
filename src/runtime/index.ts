@@ -141,7 +141,9 @@ let lastUpdaterEvent: UpdaterEvent | undefined
 
 function sendUpdaterEvent(event: UpdaterEvent): void {
   lastUpdaterEvent = event
-  getMainWindow()?.webContents.send(updaterEventChannel, event)
+  const win = getMainWindow()
+  if (win && !win.isDestroyed())
+    win.webContents.send(updaterEventChannel, event)
 }
 
 function registerIpcHandlers(): void {
@@ -442,11 +444,10 @@ async function setupUpdater(baked: BakedDesktopConfig): Promise<void> {
       autoUpdater.autoDownload = updater.autoDownload
     if (updater.autoInstallOnAppQuit !== undefined)
       autoUpdater.autoInstallOnAppQuit = updater.autoInstallOnAppQuit
-    autoUpdater.on('checking-for-update', () => sendUpdaterEvent({ type: 'checkForUpdate' }))
     autoUpdater.on('update-available', () => sendUpdaterEvent({ type: 'updateAvailable' }))
     autoUpdater.on('update-not-available', () => sendUpdaterEvent({ type: 'updateNotAvailable' }))
-    autoUpdater.on('update-downloaded', () => {
-      sendUpdaterEvent({ type: 'updateReady', version: autoUpdater.currentVersion?.version })
+    autoUpdater.on('update-downloaded', (info?: { version?: string }) => {
+      sendUpdaterEvent({ type: 'updateReady', version: info?.version })
       logger.success('update downloaded, it will be installed on quit')
     })
     autoUpdater.on('error', (error: unknown) => {
