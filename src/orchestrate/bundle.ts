@@ -1,13 +1,21 @@
-import type { BuildContext, Plugin } from 'esbuild'
+import type { BuildContext, BuildFailure, Plugin } from 'esbuild'
 import type { BakedDesktopConfig } from '../baked'
 import { join } from 'node:path'
 import { build, context } from 'esbuild'
+import { DesktopError } from '../error'
 import { logger } from '../log'
 import { MAIN_BUNDLE_FILE, PRELOAD_BUNDLE_FILE } from '../shared/paths'
 
-// `electron` must stay a runtime require; electron-updater is bundled so the
-// packaged app (which ships no node_modules) can still auto-update.
+// `electron` must stay a runtime require; electron-updater is bundled only when
+// the updater is enabled so the packaged app (which ships no node_modules) can
+// still auto-update without forcing default projects to install it.
 const ELECTRON_EXTERNALS = ['electron']
+const UPDATER_DISABLED_EXTERNALS = ['electron', 'electron-updater']
+
+function isMissingUpdaterError(error: unknown): boolean {
+  const errors = (error as Partial<BuildFailure> | undefined)?.errors
+  return Array.isArray(errors) && errors.some(item => item.text.includes('Could not resolve "electron-updater"'))
+}
 
 export interface BundleEntryOptions {
   /** Absolute path to the main process entry (template or custom) */
@@ -61,7 +69,7 @@ export async function bundleEntry(options: BundleEntryOptions): Promise<BuildCon
     format: 'cjs' as const,
     target: 'node18',
     outfile: join(options.outDir, MAIN_BUNDLE_FILE),
-    external: ELECTRON_EXTERNALS,
+    external: options.baked.updater === false ? UPDATER_DISABLED_EXTERNALS : ELECTRON_EXTERNALS,
     alias: options.alias,
     resolveExtensions: ['.tsx', '.ts', '.jsx', '.js', '.mjs', '.cjs', '.json', '.css'],
     define: { __DESKTOP_CONFIG__: JSON.stringify(options.baked) },
@@ -70,7 +78,14 @@ export async function bundleEntry(options: BundleEntryOptions): Promise<BuildCon
   }
 
   if (!options.watch) {
-    await build(buildOptions)
+    try {
+      await build(buildOptions)
+    }
+    catch (error) {
+      if (options.baked.updater !== false && isMissingUpdaterError(error))
+        throw new DesktopError('updater is enabled, but `electron-updater` is not installed. Run `pnpm add -D electron-updater` in your project first.')
+      throw error
+    }
     return undefined
   }
 
