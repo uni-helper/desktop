@@ -7,7 +7,7 @@ import process from 'node:process'
 import { DesktopError } from '../error'
 import { logger } from '../log'
 import { APP_ELECTRON_DIR, APP_RESOURCES_DIR, APP_WEB_DIR, appIconFileName } from '../shared/paths'
-import { detectPackageManager, spawnAwait } from './pm'
+import { spawnAwait } from './pm'
 
 /** Read the installed electron version; electron-builder needs an exact one. */
 function resolveElectronVersion(root: string): string {
@@ -118,7 +118,6 @@ export async function packInternal(
   await writeFile(configPath, `${JSON.stringify(config, null, 2)}\n`)
 
   const cli = resolveElectronBuilderCli(root)
-  const pm = detectPackageManager(root)
-  logger.start(`running electron-builder via ${pm} (electron ${electronVersion})...`)
-  await spawnAwait(process.execPath, [cli, '--config', configPath], { cwd: appDir })
+  logger.start(`running electron-builder (electron ${electronVersion})...`)
+  await spawnAwait(process.execPath, [cli, '--config', configPath], { cwd: appDir, shell: false })
 }

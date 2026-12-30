@@ -57,14 +57,16 @@ export function quoteWindowsArg(arg: string): string {
   return /[\s"]/.test(arg) ? `"${arg.replace(/"/g, '""')}"` : arg
 }
 
-export function spawnAwait(cmd: string, args: string[], options: { cwd: string }): Promise<void> {
-  const windowsShell = process.platform === 'win32'
-  const effectiveArgs = windowsShell ? args.map(quoteWindowsArg) : args
+export function spawnAwait(cmd: string, args: string[], options: { cwd: string, shell?: boolean }): Promise<void> {
+  const useShell = options.shell ?? process.platform === 'win32'
+  const quoteForWindows = process.platform === 'win32' && useShell
+  const effectiveCmd = quoteForWindows ? quoteWindowsArg(cmd) : cmd
+  const effectiveArgs = quoteForWindows ? args.map(quoteWindowsArg) : args
   return new Promise((resolvePromise, rejectPromise) => {
-    const child = spawn(cmd, effectiveArgs, {
+    const child = spawn(effectiveCmd, effectiveArgs, {
       cwd: options.cwd,
       stdio: 'inherit',
-      shell: windowsShell,
+      shell: useShell,
     })
     child.once('error', (error) => {
       rejectPromise(new DesktopError(`failed to run \`${cmd} ${args.join(' ')}\`: ${error.message}`))
