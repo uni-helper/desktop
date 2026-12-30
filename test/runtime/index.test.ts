@@ -98,6 +98,7 @@ vi.mock('electron', async () => {
       setContextMenu = vi.fn()
       setToolTip = vi.fn()
       on = vi.fn()
+      destroy = vi.fn()
       constructor() {
         state.trayInstances.push(this)
       }
@@ -650,6 +651,21 @@ describe('tray actions', () => {
     // The action is fire-and-forget: it must not reject into the menu click.
     expect(() => state.trayMenus.at(-1)![0].click()).not.toThrow()
   })
+
+  it('recreates the main window from tray show after close', async () => {
+    runtime.createDesktopApp({
+      ...bakedFixture(),
+      tray: { icon: 'tray-icon.png', menu: [{ label: 'Show', action: 'show' }] },
+    })
+    await vi.waitFor(() => expect(state.trayInstances).toHaveLength(1))
+    const firstWindow = state.window
+
+    firstWindow.emit('closed')
+    state.trayMenus.at(-1)![0].click()
+
+    expect(state.window).not.toBe(firstWindow)
+    expect(state.window.loadFile).toHaveBeenCalled()
+  })
 })
 
 describe('close to tray', () => {
@@ -660,6 +676,7 @@ describe('close to tray', () => {
   it('closeToTray hides instead of closing until a real quit', async () => {
     runtime.createDesktopApp({
       ...bakedFixture(),
+      tray: { icon: 'tray-icon.png' },
       window: { ...bakedFixture().window, closeToTray: true },
     })
     await vi.waitFor(() => expect(state.windowOptions).toBeDefined())
@@ -671,6 +688,40 @@ describe('close to tray', () => {
 
     emitAppEvent('before-quit')
     event = closeEvent()
+    state.window.emit('close', event)
+    expect(event.preventDefault).not.toHaveBeenCalled()
+  })
+
+  it('closeToTray restores hidden windows on activate and second-instance', async () => {
+    runtime.createDesktopApp({
+      ...bakedFixture(),
+      tray: { icon: 'tray-icon.png' },
+      window: { ...bakedFixture().window, closeToTray: true },
+    })
+    await vi.waitFor(() => expect(state.windowOptions).toBeDefined())
+
+    state.window.emit('close', closeEvent())
+    state.window.isMinimized.mockReturnValue(true)
+
+    emitAppEvent('activate')
+    expect(state.window.restore).toHaveBeenCalledTimes(1)
+    expect(state.window.show).toHaveBeenCalledTimes(1)
+    expect(state.window.focus).toHaveBeenCalledTimes(1)
+
+    emitAppEvent('second-instance')
+    expect(state.window.show).toHaveBeenCalledTimes(2)
+    expect(state.window.focus).toHaveBeenCalledTimes(2)
+  })
+
+  it('closeToTray without a tray keeps default close', async () => {
+    runtime.createDesktopApp({
+      ...bakedFixture(),
+      tray: false,
+      window: { ...bakedFixture().window, closeToTray: true },
+    })
+    await vi.waitFor(() => expect(state.windowOptions).toBeDefined())
+
+    const event = closeEvent()
     state.window.emit('close', event)
     expect(event.preventDefault).not.toHaveBeenCalled()
   })

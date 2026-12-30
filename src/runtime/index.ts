@@ -27,12 +27,25 @@ const logger = createConsola({
 })
 
 let mainWindow: BrowserWindow | null = null
+let tray: Tray | null = null
 
 /** Set by `before-quit` so close-to-tray can tell real quits from window closes. */
 let quitting = false
 
 function getMainWindow(): BrowserWindow | null {
   return mainWindow
+}
+
+function showMainWindow(baked: BakedDesktopConfig): void {
+  const window = getMainWindow()
+  if (!window) {
+    createMainWindow(baked)
+    return
+  }
+  if (window.isMinimized())
+    window.restore()
+  window.show()
+  window.focus()
 }
 
 function savedRoot(): string {
@@ -358,7 +371,7 @@ function createMainWindow(baked: BakedDesktopConfig): BrowserWindow {
 
   hardenNavigation(mainWindow, devUrl)
 
-  if (window.closeToTray) {
+  if (window.closeToTray && baked.tray !== false) {
     mainWindow.on('close', (event) => {
       // Hide instead of quitting; a real quit (tray quit, Cmd+Q) sets `quitting` first.
       if (!quitting) {
@@ -388,7 +401,8 @@ function setupTray(baked: BakedDesktopConfig): void {
   if (!iconPath)
     return
   try {
-    const tray = new Tray(iconPath)
+    tray?.destroy()
+    tray = new Tray(iconPath)
     if (trayConfig?.tooltip)
       tray.setToolTip(trayConfig.tooltip)
     const template: MenuItemConstructorOptions[] = (trayConfig?.menu ?? [{ role: 'quit' }]).map((item) => {
@@ -397,7 +411,7 @@ function setupTray(baked: BakedDesktopConfig): void {
           label: item.label,
           enabled: item.enabled,
           visible: item.visible,
-          click: () => runTrayAction(item.action!),
+          click: () => runTrayAction(item.action!, baked),
         }
       }
       return {
@@ -408,20 +422,16 @@ function setupTray(baked: BakedDesktopConfig): void {
       }
     })
     tray.setContextMenu(Menu.buildFromTemplate(template))
-    tray.on('click', () => getMainWindow()?.show())
+    tray.on('click', () => showMainWindow(baked))
   }
   catch (error) {
     logger.error('failed to create tray:', error)
   }
 }
 
-function runTrayAction(action: DesktopTrayMenuAction): void {
+function runTrayAction(action: DesktopTrayMenuAction, baked: BakedDesktopConfig): void {
   if (action === 'show') {
-    const window = getMainWindow()
-    if (window) {
-      window.show()
-      window.focus()
-    }
+    showMainWindow(baked)
   }
   else if (action === 'quit') {
     app.quit()
@@ -493,12 +503,7 @@ export function createDesktopApp(baked: BakedDesktopConfig): void {
   })
 
   app.on('second-instance', () => {
-    const window = getMainWindow()
-    if (!window)
-      return
-    if (window.isMinimized())
-      window.restore()
-    window.focus()
+    showMainWindow(baked)
   })
 
   void app.whenReady().then(async () => {
@@ -510,8 +515,7 @@ export function createDesktopApp(baked: BakedDesktopConfig): void {
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0)
-      createMainWindow(baked)
+    showMainWindow(baked)
   })
 
   app.on('window-all-closed', () => {

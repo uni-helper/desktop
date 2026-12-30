@@ -234,6 +234,8 @@ export async function resolveDesktopConfig(cwd?: string): Promise<ResolveResult>
   const userConfig = await loadUserConfig(root)
   const warnings = collectWarnings(manifest)
   const resolved = normalizeConfig(userConfig ?? {}, manifest, root, project)
+  if (resolved.window.closeToTray && !resolved.tray)
+    warnings.push('window.closeToTray is enabled without tray config; closing the window will quit normally')
   return { resolved, userConfig, warnings }
 }
 
