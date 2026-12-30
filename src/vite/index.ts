@@ -91,6 +91,7 @@ function devUrl(server: ViteDevServer, result: ResolveResult): string {
 export function uniDesktop(): Plugin {
   let root = ''
   let desktop = false
+  let buildFailed = false
   let viteConfig: ViteResolvedConfig | undefined
   let project: ResolveResult | undefined
 
@@ -115,7 +116,7 @@ export function uniDesktop(): Plugin {
       // where the plugin sits in the user's `plugins` array.
       order: 'pre',
       async handler(source, importer, options) {
-        if (source !== UNI_H5_ID)
+        if (!desktop || source !== UNI_H5_ID)
           return
         // The wrapper itself must see the real uni-h5 module, not itself.
         if (importer === WRAPPER_ID)
@@ -124,7 +125,7 @@ export function uniDesktop(): Plugin {
       },
     },
     load(id) {
-      if (id === WRAPPER_ID) {
+      if (desktop && id === WRAPPER_ID) {
         return {
           code: wrapperSource(),
           map: null,
@@ -159,9 +160,14 @@ export function uniDesktop(): Plugin {
           if (!httpServer)
             return
           let devRuntime: DesktopDevRuntimeHandle | undefined
+          let closed = false
           httpServer.once('listening', () => {
             startDesktopDevRuntime(result.resolved, devUrl(server, result))
               .then((runtime) => {
+                if (closed) {
+                  void runtime.close()
+                  return
+                }
                 devRuntime = runtime
               })
               .catch((error: unknown) => {
@@ -169,22 +175,28 @@ export function uniDesktop(): Plugin {
               })
           })
           httpServer.once('close', () => {
+            closed = true
             void devRuntime?.close()
           })
         }
       },
     },
     async buildStart() {
+      buildFailed = false
       if (!desktop)
         return
       // Runs before any module is transformed, so manifest fixes land in the
       // same build they were detected in.
       project = await ensureDesktopProject(root)
     },
+    buildEnd(error) {
+      if (error)
+        buildFailed = true
+    },
     async closeBundle() {
       // `project` is only set for desktop builds, and vite runs configResolved
       // and buildStart before closeBundle, so both are set here.
-      if (!project)
+      if (!project || buildFailed)
         return
       const webDir = resolve(viteConfig!.root, viteConfig!.build.outDir)
       await assembleDesktopApp(project.resolved, webDir)

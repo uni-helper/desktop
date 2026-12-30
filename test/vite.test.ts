@@ -52,6 +52,13 @@ function plugin(): Plugin {
   return uniDesktop()
 }
 
+function desktopPlugin(): Plugin {
+  process.env.UNI_CUSTOM_CONTEXT = JSON.stringify({ DESKTOP: true })
+  const instance = uniDesktop()
+  hook(instance.configResolved!).call({} as any, fakeViteConfig())
+  return instance
+}
+
 /** Vite wraps hooks in `{ handler, order }` objects; get the callable. */
 function hook<T extends (this: any, ...args: any[]) => any>(value: T | { handler: T }): T {
   return typeof value === 'function' ? value : value.handler
@@ -121,7 +128,7 @@ describe('uniDesktop vite plugin', () => {
   })
 
   it('redirects uni-h5 imports to the desktop wrapper', async () => {
-    const instance = plugin()
+    const instance = desktopPlugin()
 
     const resolvedId = await resolveId(instance, {}, UNI_H5_ID, '/project/src/main.ts', {})
 
@@ -129,7 +136,7 @@ describe('uniDesktop vite plugin', () => {
   })
 
   it('resolves the real uni-h5 module for the wrapper itself', async () => {
-    const instance = plugin()
+    const instance = desktopPlugin()
     const resolve = vi.fn(async () => ({ id: '/real/uni-h5.es.js' }))
 
     const resolvedId = await resolveId(instance, { resolve }, UNI_H5_ID, '\0uni-desktop/uni-h5', {})
@@ -140,14 +147,23 @@ describe('uniDesktop vite plugin', () => {
   })
 
   it('leaves every other module alone', async () => {
-    const instance = plugin()
+    const instance = desktopPlugin()
 
     expect(await resolveId(instance, {}, '@dcloudio/uni-h5/style.css', '/src/main.ts', {})).toBeUndefined()
     expect(await resolveId(instance, {}, 'vue', '/src/main.ts', {})).toBeUndefined()
   })
 
-  it('generates a wrapper that keeps uni-h5 exports, overrides the desktop APIs and installs the shim', () => {
+  it('leaves uni-h5 untouched for non-desktop builds', async () => {
+    process.env.UNI_PLATFORM = 'h5'
     const instance = plugin()
+    hook(instance.configResolved!).call({} as any, fakeViteConfig())
+
+    expect(await resolveId(instance, {}, UNI_H5_ID, '/project/src/main.ts', {})).toBeUndefined()
+    expect(load(instance, '\0uni-desktop/uni-h5')).toBeUndefined()
+  })
+
+  it('generates a wrapper that keeps uni-h5 exports, overrides the desktop APIs and installs the shim', () => {
+    const instance = desktopPlugin()
 
     const loaded = load(instance, '\0uni-desktop/uni-h5')
 
@@ -166,7 +182,7 @@ describe('uniDesktop vite plugin', () => {
   })
 
   it('does not load other modules', () => {
-    const instance = plugin()
+    const instance = desktopPlugin()
 
     expect(load(instance, '/src/main.ts')).toBeUndefined()
   })
@@ -259,6 +275,24 @@ describe('desktop dev: configureServer drives the shell', () => {
     await vi.waitFor(() => expect(runtime.close).toHaveBeenCalled())
   })
 
+  it('closes the runtime if the server closes before startup completes', async () => {
+    let resolveStart!: (value: { close: ReturnType<typeof vi.fn> }) => void
+    const close = vi.fn(async () => {})
+    startDesktopDevRuntime.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStart = resolve
+    }))
+
+    const instance = desktopPlugin()
+    const server = fakeServer()
+    const postHook = await hook(instance.configureServer!).call({} as any, server)
+    postHook!()
+    server.httpServer.emit('listening')
+    server.httpServer.emit('close')
+
+    resolveStart({ close })
+    await vi.waitFor(() => expect(close).toHaveBeenCalledTimes(1))
+  })
+
   it('does nothing for non-desktop builds', async () => {
     const instance = plugin()
     process.env.UNI_PLATFORM = 'h5'
@@ -285,6 +319,16 @@ describe('desktop build: buildStart checks, closeBundle assembles', () => {
     // The plugin joins root and outDir with node:path, so the expectation has
     // to as well: the literal '/project/dist/build/h5' only holds on posix.
     expect(assembleDesktopApp).toHaveBeenCalledWith(resolved, resolvePath('/project', 'dist/build/h5'))
+  })
+
+  it('skips assembly when buildEnd receives an error', async () => {
+    const instance = desktopPlugin()
+
+    await hook(instance.buildStart!).call({} as any, {} as any)
+    hook(instance.buildEnd!).call({} as any, new Error('compile failed'))
+    await hook(instance.closeBundle!).call({} as any)
+
+    expect(assembleDesktopApp).not.toHaveBeenCalled()
   })
 
   it('does nothing for non-desktop builds', async () => {
