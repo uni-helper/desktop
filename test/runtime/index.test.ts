@@ -19,7 +19,7 @@ const state = vi.hoisted(() => ({
   trayMenus: [] as any[],
   appListeners: new Map<string, ((...args: any[]) => void)[]>(),
   updaterListeners: new Map<string, ((...args: any[]) => void)[]>(),
-  updaterCheck: vi.fn(() => Promise.reject(new Error('electron-updater unavailable in tests'))),
+  updaterCheck: vi.fn<() => Promise<unknown>>(() => Promise.reject(new Error('electron-updater unavailable in tests'))),
 }))
 
 function emitAppEvent(event: string, ...args: any[]): void {
@@ -312,6 +312,24 @@ describe('saved-file ipc handlers', () => {
     await expect(handler({}, { bytes: new Uint8Array(1), mime: 'image/png' }))
       .rejects
       .toThrow('full')
+  })
+
+  it('getSavedFileList and getSavedFileInfo report createTime in Unix seconds', async () => {
+    await boot()
+    const saveHandler = state.ipcHandlers.get('desktop:uni:saveFile')!
+    const listHandler = state.ipcHandlers.get('desktop:uni:getSavedFileList')!
+    const infoHandler = state.ipcHandlers.get('desktop:uni:getSavedFileInfo')!
+
+    const { savedFilePath } = await saveHandler({}, { bytes: new Uint8Array([1, 2, 3]), mime: 'image/png' }) as { savedFilePath: string }
+    const nowSeconds = Math.floor(Date.now() / 1000)
+
+    const { fileList } = await listHandler({}, undefined) as { fileList: Array<{ filePath: string, size: number, createTime: number }> }
+    expect(fileList).toHaveLength(1)
+    expect(Math.abs(fileList[0]!.createTime - nowSeconds)).toBeLessThan(60)
+
+    const info = await infoHandler({}, { filePath: savedFilePath }) as { size: number, createTime: number }
+    expect(info.size).toBe(3)
+    expect(Math.abs(info.createTime - nowSeconds)).toBeLessThan(60)
   })
 
   it('saveFile still succeeds under the caps', async () => {

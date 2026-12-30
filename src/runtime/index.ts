@@ -240,7 +240,7 @@ function registerIpcHandlers(): void {
     const fileList = await Promise.all(names.map(async (name) => {
       const filePath = join(savedRoot(), name)
       const stats = await stat(filePath)
-      return { filePath: toDesktopFileUrl(filePath), size: stats.size, createTime: Math.round(stats.birthtimeMs) }
+      return { filePath: toDesktopFileUrl(filePath), size: stats.size, createTime: Math.floor((stats.birthtimeMs || stats.mtimeMs) / 1000) }
     }))
     return { fileList }
   })
@@ -249,7 +249,7 @@ function registerIpcHandlers(): void {
     const data = assertObjectPayload(payload)
     const filePath = await pathFromManagedValue(data.filePath, [savedRoot()], 'filePath')
     const stats = await stat(filePath)
-    return { size: stats.size, createTime: Math.round(stats.birthtimeMs) }
+    return { size: stats.size, createTime: Math.floor((stats.birthtimeMs || stats.mtimeMs) / 1000) }
   })
 
   ipcMain.handle(shimChannels.removeSavedFile, async (_event, payload) => {
